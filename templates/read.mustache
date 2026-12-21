@@ -1,0 +1,7 @@
+{{>glaze}}
+{{#from_json}}
+void openapi_ns::from_json(std::string_view const s, openapi_ns::{{name}}& x) {
+  openapi::glaze_read(s, x);
+}
+
+{{/from_json}}

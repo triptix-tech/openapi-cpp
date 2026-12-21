@@ -1,0 +1,83 @@
+#pragma once
+
+#include <bitset>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <map>
+#include <string>
+
+#include "boost/url.hpp"
+
+#include "openapi/date_time.h"
+#include "openapi/field_filter.h"
+
+namespace {{ns}} {
+
+using field_filter = openapi::field_filter<{{n_keys}}, {{n_structs}}>;
+field_filter make_field_filter(std::string_view with_fields, std::string_view without_fields);
+
+{{#entities}}
+{{#enum}}
+enum class {{name}} {
+{{#values}}
+  {{value}}{{^last}},{{/last}}
+{{/values}}
+};
+
+void parse_enum(std::string_view, {{name}}&);
+std::string_view to_str({{name}});
+std::ostream& operator<<(std::ostream&, {{name}});
+
+{{/enum}}
+{{#struct}}
+struct {{name}} {
+  auto operator<=>({{name}} const&) const;
+  bool operator==({{name}} const&) const;
+  bool operator!=({{name}} const&) const;
+  bool operator<({{name}} const&) const;
+  bool operator<=({{name}} const&) const;
+  bool operator>({{name}} const&) const;
+  bool operator>=({{name}} const&) const;
+  friend std::ostream& operator<<(std::ostream&, {{name}} const&);
+
+{{#members}}
+  {{type}} {{key}}_{ {{value}} };
+{{/members}}
+};
+
+std::string to_json({{name}} const&, field_filter const* = nullptr);
+{{#read}}
+void from_json(std::string_view, {{name}}&);
+{{/read}}
+
+{{/struct}}
+{{#array}}
+using {{name}} = {{type}};
+std::string to_json({{name}} const&, field_filter const*{{#first_alias}} = nullptr{{/first_alias}});
+{{#read}}
+void from_json(std::string_view, {{name}}&);
+{{/read}}
+
+{{/array}}
+{{#alias}}
+using {{name}} = {{type}};
+
+{{/alias}}
+{{#params}}
+struct {{name}} {
+  explicit {{name}}();
+  explicit {{name}}(boost::urls::params_view const&, bool allow_missing = false);
+  boost::urls::url to_url(std::string_view path) const;
+  auto cista_members() {
+    return std::tie({{#members}}{{key}}_{{^last}}, {{/last}}{{/members}});
+  }
+
+{{#members}}
+  {{type}} {{key}}_{ {{value}} };
+{{/members}}
+};
+
+{{/params}}
+{{/entities}}
+}  // namespace {{ns}}

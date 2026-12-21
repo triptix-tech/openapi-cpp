@@ -1,0 +1,36 @@
+{{>glaze}}
+struct openapi_tables {
+  static constexpr auto names = std::array<std::string_view, {{n_keys}}>{ {{#field_names}}
+      "{{name}}"{{^last}},{{/last}}{{/field_names}}};
+
+  template <typename T>
+  static constexpr std::int16_t type_id = -1;
+};
+
+{{#types}}
+template <>
+constexpr std::int16_t openapi_tables::type_id<openapi_ns::{{name}}> = {{index}};
+{{/types}}
+
+static constexpr auto openapi_subtree_keys = [] {
+  auto s = std::array<std::bitset<{{n_keys}}>, {{n_structs}}>{};
+{{#subtree_keys}}
+  for (auto const k : { {{keys}} }) {
+    s[{{index}}].set(k);
+  }
+{{/subtree_keys}}
+  return s;
+}();
+
+openapi_ns::field_filter openapi_ns::make_field_filter(
+    std::string_view const with_fields, std::string_view const without_fields) {
+  return openapi::make_field_filter(with_fields, without_fields,
+                                    openapi_tables::names, openapi_subtree_keys);
+}
+
+{{#to_json}}
+std::string openapi_ns::to_json(openapi_ns::{{name}} const& x, openapi_ns::field_filter const* const filter) {
+  return openapi::glaze_write<openapi_tables>(x, filter);
+}
+
+{{/to_json}}

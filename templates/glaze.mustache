@@ -1,0 +1,33 @@
+#include "{{header}}"
+
+#include "openapi/glaze.h"
+
+namespace openapi_ns = {{ns}};
+
+{{#entities}}
+{{#enum}}
+template <>
+struct glz::meta<openapi_ns::{{name}}> {
+  static constexpr auto value = glz::enumerate({{#values}}
+      openapi_ns::{{name}}::{{value}}{{^last}},{{/last}}{{/values}});
+};
+
+template <>
+struct glz::from<glz::JSON, openapi_ns::{{name}}>
+    : openapi::glaze_enum_reader<openapi_ns::{{name}}> {};
+
+{{/enum}}
+{{#struct}}
+template <>
+struct glz::meta<openapi_ns::{{name}}> {
+  using T = openapi_ns::{{name}};
+  static constexpr auto value = glz::object({{#members}}
+      "{{key}}", &T::{{key}}_{{^last}},{{/last}}{{/members}});
+
+  static constexpr bool requires_key(std::string_view const key, bool) {
+    return false{{#members}}{{#required}} || key == "{{key}}"{{/required}}{{/members}};
+  }
+};
+
+{{/struct}}
+{{/entities}}

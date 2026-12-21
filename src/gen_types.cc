@@ -1,75 +1,38 @@
 #include "openapi/gen_types.h"
 
-#include <optional>
-#include <ostream>
+#include <algorithm>
+#include <ranges>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include "utl/enumerate.h"
+#include "fmt/format.h"
+#include "fmt/ranges.h"
+
+#include "mustache.hpp"
+
+#include "cista/hash.h"
+
+#include "utl/erase_duplicates.h"
+#include "utl/helpers/algorithm.h"
+#include "utl/read_file.h"
+#include "utl/to_vec.h"
+#include "utl/verify.h"
 
 namespace openapi {
 
-void write_prelude(std::string_view path_to_header,
-                   std::ostream& header,
-                   std::ostream& source,
-                   std::optional<std::string_view> ns) {
-  header << R"(#pragma once
+namespace mu = kainjow::mustache;
 
-#include <optional>
-#include <string_view>
-#include <map>
-#include <string>
-
-#include "boost/url.hpp"
-#include "boost/json/fwd.hpp"
-
-#include "openapi/date_time.h"
-)";
-
-  source << R"(#include ")" << path_to_header << "\"\n";
-  source << R"(
-#include "cista/hash.h"
-
-#include "boost/json.hpp"
-
-#include "fmt/format.h"
-
-#include "utl/verify.h"
-
-#include "openapi/json.h"
-#include "openapi/parse.h"
-
-namespace std {
-
-template <typename T>
-std::ostream& operator<<(std::ostream& out, std::vector<T> const& v) {
-  auto first = true;
-  for (auto const& x : v) {
-    if (!first) {
-      out << ",";
-    }
-    first = false;
-    out << x;
-  }
-  return out;
-}
-
-}  // namespace std
-
-)";
-
-  if (ns.has_value()) {
-    header << "namespace " << *ns << " {\n\n";
-    source << "namespace " << *ns << " {\n\n";
-  }
-}
-
-void write_postlude(std::ostream& header,
-                    std::ostream& source,
-                    std::optional<std::string_view> ns) {
-  if (ns.has_value()) {
-    header << "\n}  // namespace " << *ns << "\n";
-    source << "\n}  // namespace " << *ns << "\n";
-  }
-}
+enum class type {
+  kBoolean,
+  kInteger,
+  kNumber,
+  kString,
+  kArray,
+  kObject,
+  kDate
+};
 
 type to_type(YAML::Node const& schema) {
   auto const s = schema["type"].as<std::string_view>();
@@ -108,121 +71,9 @@ std::string_view to_cpp(type const t) {
   }
 }
 
-struct indent {
-  explicit indent(int indent, char separator = ',')
-      : indent_{indent}, separator_{separator} {}
-
-  void operator()(std::ostream& out) {
-    if (!first_ && separator_ != '\0') {
-      out << separator_;
-    }
-    first_ = false;
-
-    if (indent_ != -1) {
-      out << '\n';
-      for (auto i = 0; i != indent_; ++i) {
-        out << "  ";
-      }
-    }
-  }
-
-  bool first_{true};
-  char separator_{};
-  int indent_;
-};
-
-bool gen_enum(std::string_view type_name,
-              YAML::Node const& schema,
-              std::ostream& header,
-              std::ostream& source) {
-  if (schema["$ref"].IsDefined()) {
-    return false;
-  }
-
-  auto const name = std::string{type_name} + "Enum";
-  auto const enumera = schema["enum"];
-  if (enumera.IsDefined()) {
-    {
-      header << "enum class " << name << " {";
-      auto ind = indent{1};
-      for (auto const& e : enumera) {
-        ind(header);
-        header << e;
-      }
-      header << "\n};\n\n";
-    }
-
-    {
-      header << name << " tag_invoke(boost::json::value_to_tag<" << name
-             << ">, boost::json::value const&);\n";
-
-      auto values = std::string{};
-      for (auto const& e : enumera) {
-        if (!values.empty()) {
-          values += ", ";
-        }
-        values += e.as<std::string>();
-      }
-
-      source << name << " tag_invoke(boost::json::value_to_tag<" << name
-             << ">, boost::json::value const& jv) {\n";
-      source << "  auto x = " << name << "{};\n";
-      source << "  auto const sv = std::string_view{jv.as_string()};\n";
-      source << "  switch (cista::hash(sv)) {";
-      auto ind = indent{2, 0};
-      for (auto const& e : enumera) {
-        ind(source);
-        source << "case cista::hash(\"" << e << "\"): x = " << name << "::" << e
-               << "; break;";
-      }
-      ind(source);
-      source << "default:\n";
-      source << "      throw std::runtime_error{fmt::format(\n";
-      source << "          \"invalid value \\\"{}\\\" for enum " << name
-             << ", expected one of: " << values << "\", sv)};\n";
-      source << "  }\n";
-      source << "  return x;\n";
-      source << "}\n\n";
-    }
-
-    {
-      header << "std::ostream& operator<<(std::ostream&, " << name << ");\n\n";
-      header << "void tag_invoke(boost::json::value_from_tag, "
-                "boost::json::value&, "
-             << name << ");\n";
-
-      source << "std::ostream& operator<<(std::ostream& out, " << name
-             << " x) {\n"
-             << "  return out << "
-                "static_cast<std::string_view>(boost::json::value_from(x).as_"
-                "string());\n"
-             << "}\n\n";
-      source << "void tag_invoke(boost::json::value_from_tag, "
-                "boost::json::value& jv, "
-             << name
-             << " const v) {\n"
-                "  switch (v) {";
-      auto ind = indent{2, 0};
-      for (auto const& e : enumera) {
-        ind(source);
-        source << "case " << name << "::" << e << ": jv = \"" << e
-               << "\"; return;";
-      }
-      ind(source);
-      source << "}\n";
-      source << "  throw utl::fail(\"invalid " << name
-             << " value {}\", static_cast<int>(v));\n"
-             << "}\n\n";
-    }
-    return true;
-  }
-  return false;
-}
-
-std::string_view ref_name(YAML::Node const& ref) {
-  auto const prefix = std::string_view{"#/components/schemas/"};
-  auto const type = ref.as<std::string_view>().substr(prefix.size());
-  return type;
+std::string ref_name(YAML::Node const& ref) {
+  return ref.as<std::string>().substr(
+      std::string_view{"#/components/schemas/"}.size());
 }
 
 YAML::Node resolve_schema(YAML::Node const& root, YAML::Node const& schema) {
@@ -234,355 +85,294 @@ YAML::Node resolve_schema(YAML::Node const& root, YAML::Node const& schema) {
 std::string get_type(YAML::Node const& root,
                      std::string_view name,
                      YAML::Node const& schema,
-                     bool const required) {
-  auto const ref = schema["$ref"];
-  if (ref.IsDefined()) {
-    auto const enum_postfix =
-        resolve_schema(root, schema)["enum"].IsDefined() ? "Enum" : "";
-    auto const x = std::string{ref_name(ref)} + enum_postfix;
-    auto const has_default = schema["default"].IsDefined();
-    return required || has_default ? x
-                                   : std::string{"std::optional<"} + x + ">";
+                     bool const required = true) {
+  auto const optional = [&](std::string const& t) {
+    return required || schema["default"].IsDefined()
+               ? t
+               : fmt::format("std::optional<{}>", t);
+  };
+  if (auto const ref = schema["$ref"]; ref.IsDefined()) {
+    return optional(ref_name(ref) +
+                    (resolve_schema(root, schema)["enum"] ? "Enum" : ""));
   }
-
-  auto const type = to_type(schema);
-  auto const enumera = schema["enum"];
-  auto const t = std::string{enumera.IsDefined() ? std::string{name} + "Enum"
-                                                 : to_cpp(type)};
+  auto const t = schema["enum"] ? std::string{name} + "Enum"
+                                : std::string{to_cpp(to_type(schema))};
   auto const items = schema["items"];
-  auto const has_default = schema["default"].IsDefined();
-  auto const x =
-      items.IsDefined() ? t + '<' + get_type(root, name, items) + '>' : t;
-  return required || has_default ? x : std::string{"std::optional<"} + x + ">";
+  return optional(items.IsDefined()
+                      ? fmt::format("{}<{}>", t, get_type(root, name, items))
+                      : t);
+}
+
+std::string child_struct(YAML::Node const& root, YAML::Node const& schema) {
+  auto const resolved = resolve_schema(root, schema);
+  if (resolved["enum"].IsDefined() || !resolved["type"].IsDefined()) {
+    return {};
+  }
+  switch (to_type(resolved)) {
+    case type::kObject:
+      return schema["$ref"].IsDefined() ? ref_name(schema["$ref"]) : "";
+    case type::kArray: return child_struct(root, resolved["items"]);
+    default: return {};
+  }
 }
 
 bool is_required(YAML::Node const& n) {
-  auto const required = n["required"];
-  return required.IsDefined() && required.as<bool>();
+  return n["required"].IsDefined() && n["required"].as<bool>();
 }
 
-void gen_value(YAML::Node const& root,
-               std::string_view name,
-               YAML::Node const& schema,
-               YAML::Node const& default_value,
-               std::ostream& out) {
+std::string gen_value(YAML::Node const& root,
+                      std::string_view name,
+                      YAML::Node const& schema,
+                      YAML::Node const& v) {
   if (auto const ref = schema["$ref"]; ref.IsDefined()) {
-    gen_value(root, ref_name(ref), resolve_schema(root, schema), default_value,
-              out);
-    return;
+    return gen_value(root, ref_name(ref), resolve_schema(root, schema), v);
   }
-
-  auto const type = to_type(schema);
-  auto const enumera = schema["enum"];
-  if (enumera) {
-    out << name << "Enum::" << default_value;
-    return;
+  if (schema["enum"]) {
+    return fmt::format("{}Enum::{}", name, v.as<std::string>());
   }
-  switch (type) {
-    case type::kArray: {
-      auto const item_schema = schema["items"];
-      out << get_type(root, name, schema) << "{";
-      auto ind = indent{-1, ','};
-      for (auto const& v : default_value) {
-        ind(out);
-        gen_value(root, name, item_schema, v, out);
-      }
-      out << "}";
-    } break;
-    case type::kString: out << '"' << default_value << '"'; break;
-    default: out << default_value;
-  }
-}
-
-void gen_member(YAML::Node const& root,
-                std::string_view name,
-                bool required,
-                YAML::Node const& schema,
-                std::ostream& out) {
-  out << "  " << get_type(root, name, schema, required) << " " << name << "_{";
-  auto const default_value = schema["default"];
-  if (default_value.IsDefined()) {
-    gen_value(root, name, schema, default_value, out);
-  }
-  out << "};\n";
-}
-
-void gen_member_init(YAML::Node const& root,
-                     YAML::Node const& x,
-                     bool const is_required,
-                     std::ostream& out) {
-  auto const schema = x["schema"];
-  auto const name = x["name"].as<std::string_view>();
-  auto const type = get_type(root, name, schema, is_required);
-  out << "  " << name << "_{::openapi::parse_param<" << type << ">(params, \""
-      << name << "\"";
-  auto const default_value = schema["default"];
-  if (default_value.IsDefined()) {
-    out << ", ";
-    gen_value(root, name, schema, default_value, out);
-  } else {
-    out << ", {}";
-  }
-  out << ", allow_missing)}";
-}
-
-void write_params(YAML::Node const& root,
-                  YAML::Node const& n,
-                  std::ostream& header,
-                  std::ostream& source) {
-  for (auto const& p : n["parameters"]) {
-    auto const name = p["name"].as<std::string_view>();
-    auto const items = p["schema"]["items"];
-    if (items.IsDefined()) {
-      gen_enum(name, items, header, source);
-    } else {
-      gen_enum(name, p["schema"], header, source);
-    }
-  }
-
-  auto const id = n["operationId"].as<std::string>() + "_params";
-
-  header << "struct " << id << " {\n";
-  header << "  explicit " << id << "();\n";
-  header << "  explicit " << id
-         << "(boost::urls::params_view const&, bool allow_missing = false);\n";
-  header << "  boost::urls::url to_url(std::string_view path) const;\n";
-
-  source << id << "::" << id << "() = default;\n";
-  source << id << "::" << id
-         << "(boost::urls::params_view const& params, bool allow_missing)";
-
-  auto const parameters = n["parameters"];
-  if (parameters.IsDefined() && parameters.size() != 0) {
-    source << " :";
-    auto ind = indent{2};
-    for (auto const& p : parameters) {
-      ind(source);
-      gen_member_init(root, p, is_required(p), source);
-    }
-  }
-  source << "\n  {}\n\n";
-
-  if (parameters.IsDefined() && parameters.size() != 0) {
-    source << "boost::urls::url " << id
-           << "::to_url(std::string_view path) const {\n";
-    source << "  auto u = boost::urls::url{path};\n";
-    source << "  auto default_val = " << id << "{};\n";
-    for (auto const& p : parameters) {
-      auto const name = p["name"].as<std::string_view>();
-      auto const schema = p["schema"];
-      auto const has_default = schema["default"].IsDefined();
-      auto const is_optional = !is_required(p) && !has_default;
-
-      source << "  if (default_val." << name << "_ != " << name << "_) {\n";
-      if (is_optional) {
-        source << "    if (" << name << "_.has_value()) {\n  ";
-      }
-      if (schema["type"].IsDefined() &&
-          schema["type"].as<std::string_view>() == "boolean") {
-        source << "    u.params().append({\"" << name << "\", fmt::to_string("
-               << (is_optional ? "*" : "") << name << "_)});\n";
-      } else {
-        source << "    u.params().append({\"" << name
-               << "\", fmt::to_string(fmt::streamed("
-               << (is_optional ? "*" : "") << name << "_))});\n";
-      }
-      if (is_optional) {
-        source << "    }\n";
-      }
-      source << "  }\n";
-    }
-    source << "  return u;\n";
-    source << "}\n";
-  } else {
-    source << "boost::urls::url " << id
-           << "::to_url(std::string_view path) const { return "
-              "boost::urls::url{path}; }\n";
-  }
-
-  header << "  auto cista_members() {\n"
-         << "    return std::tie(\n";
-  for (auto const [i, p] : utl::enumerate(n["parameters"])) {
-    auto const name = p["name"].as<std::string_view>();
-    if (i != 0U) {
-      header << ",\n";
-    }
-    header << "      " << name << "_";
-  }
-  header << "\n    );\n"
-         << "  }\n\n";
-
-  for (auto const& p : n["parameters"]) {
-    auto const name = p["name"].as<std::string_view>();
-    gen_member(root, name, is_required(p), p["schema"], header);
-  }
-  header << "};\n\n";
-}
-
-void gen_type(std::string_view name,
-              YAML::Node const& root,
-              YAML::Node const& schema,
-              std::ostream& header,
-              std::ostream& source) {
-  if (schema["$ref"].IsDefined()) {
-    return;
-  }
-
-  auto const type = to_type(schema);
-
-  auto const is_in_required_list =
-      [&, required = schema["required"]](std::string_view name) {
-        if (!required.IsDefined()) {
-          return false;
-        }
-        for (auto const& x : required) {
-          if (x.as<std::string_view>() == name) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-  if (gen_enum(name, schema, header, source)) {
-    return;
-  }
-
-  for (auto const& p : schema["properties"]) {
-    auto const prop_name = p.first.as<std::string_view>();
-    auto const& prop_schema = p.second;
-    auto const& items = schema["items"];
-    if (items.IsDefined()) {
-      gen_enum(prop_name, items, header, source);
-    } else {
-      gen_enum(prop_name, prop_schema, header, source);
-    }
-  }
-
-  switch (type) {
-    case type::kObject:
-      header << "struct " << name << " {\n";
-
-      header << fmt::format(R"(
-  auto operator<=>({} const&) const;
-  bool operator==({} const&) const;
-  bool operator!=({} const&) const;
-  bool operator<({} const&) const;
-  bool operator<=({} const&) const;
-  bool operator>({} const&) const;
-  bool operator>=({} const&) const;
-)",
-                            name, name, name, name, name, name, name, name,
-                            name, name, name, name, name, name);
-
-      source << fmt::format(R"(
-auto {}::operator<=>({} const&) const = default;
-bool {}::operator==({} const&) const = default;
-bool {}::operator!=({} const&) const = default;
-bool {}::operator<({} const&) const = default;
-bool {}::operator<=({} const&) const = default;
-bool {}::operator>({} const&) const = default;
-bool {}::operator>=({} const&) const = default;
-)",
-                            name, name, name, name, name, name, name, name,
-                            name, name, name, name, name, name);
-
-      // OSTREAM
-      header << "  friend std::ostream& operator<<(std::ostream&, " << name
-             << " const&);\n\n";
-      source << "std::ostream& operator<<(std::ostream& out, " << name
-             << " const& x) {\n"
-             << "  return out << "
-                "boost::json::serialize(boost::json::value_from(x));\n"
-             << "}\n\n";
-
-      // JSON -> TYPE
-      header << "  friend " << name << " tag_invoke(boost::json::value_to_tag<"
-             << name << ">, boost::json::value const&);\n";
-
-      source << name << " tag_invoke(boost::json::value_to_tag<" << name
-             << ">, "
-                "boost::json::value const& jv) {\n"
-                "    auto v = "
-             << name << "{};\n";
-      for (auto const& p : schema["properties"]) {
-        auto const member_name = p.first.as<std::string_view>();
-        source << "    openapi::extract_member(jv.as_object(), v."
-               << member_name << "_, \"" << member_name << "\"";
-        if (auto const default_value = p.second["default"];
-            default_value.IsDefined()) {
-          source << ", true";
-        }
-        source << ");\n";
-      }
-      source << "    return v;\n"
-                "  }\n\n";
-
-      // TYPE -> JSON
-      header << "  friend void tag_invoke(boost::json::value_from_tag, "
-                "boost::json::value& "
-                "jv, "
-             << name << " const& v);\n\n";
-
-      source << "void tag_invoke(boost::json::value_from_tag, "
-                "boost::json::value& "
-                "jv, "
-             << name
-             << " const& v) {\n"
-                "    auto& o = (jv = boost::json::object{}).as_object();\n";
-      for (auto const& p : schema["properties"]) {
-        auto const member_name = p.first.as<std::string_view>();
-        source << "    openapi::write_member(o, v." << member_name << "_, \""
-               << member_name << "\");\n";
-      }
-      source << "  }\n\n";
-
-      for (auto const& p : schema["properties"]) {
-        auto const member_name = p.first.as<std::string_view>();
-        auto const required =
-            is_in_required_list(member_name) || is_required(p.second);
-        gen_member(root, member_name, required, p.second, header);
-      }
-      header << "};\n\n";
-      break;
-
+  switch (to_type(schema)) {
     case type::kArray:
-      gen_enum(std::string{name}, schema["items"], header, source);
-      [[fallthrough]];
-
-    default:
-      header << "using " << name << " = " << get_type(root, name, schema)
-             << ";\n\n";
-      break;
+      return fmt::format(
+          "{}{{{}}}", get_type(root, name, schema),
+          fmt::join(v | std::views::transform([&](YAML::Node const& x) {
+                      return gen_value(root, name, schema["items"], x);
+                    }),
+                    ","));
+    case type::kString: return fmt::format("\"{}\"", v.as<std::string>());
+    default: return v.as<std::string>();
   }
 }
+
+std::string read_template(std::string_view name) {
+  auto const path = fmt::format("{}/{}.mustache", OPENAPI_TEMPLATE_DIR, name);
+  auto t = utl::read_file(path.c_str());
+  utl::verify(t.has_value(), "template {} not found", path);
+  return *t;
+}
+
+mu::list list_of(std::vector<mu::object> v) {
+  for (auto i = 0U; i != v.size(); ++i) {
+    v[i]["first"] = i == 0U;
+    v[i]["last"] = i + 1U == v.size();
+  }
+  return {begin(v), end(v)};
+}
+
+struct generator {
+  mu::object member(std::string const& key,
+                    bool const required,
+                    YAML::Node const& schema) const {
+    auto const d = schema["default"];
+    return {{"key", key},
+            {"type", get_type(root_, key, schema, required)},
+            {"value", d.IsDefined() ? gen_value(root_, key, schema, d) : ""}};
+  }
+
+  bool add_enum(std::string const& name, YAML::Node const& schema) {
+    if (schema["$ref"].IsDefined() || !schema["enum"].IsDefined()) {
+      return false;
+    }
+    auto const values = utl::to_vec(schema["enum"], [](YAML::Node const& e) {
+      return e.as<std::string>();
+    });
+    entities_.push_back(
+        {{"enum", true},
+         {"name", name + "Enum"},
+         {"values",
+          list_of(utl::to_vec(
+              values, [](auto const& v) { return mu::object{{"value", v}}; }))},
+         {"values_str", fmt::format("{}", fmt::join(values, ", "))}});
+    return true;
+  }
+
+  void add_type(std::string const& name, YAML::Node const& schema) {
+    if (schema["$ref"].IsDefined() || add_enum(name, schema)) {
+      return;
+    }
+    for (auto const& p : schema["properties"]) {
+      add_enum(p.first.as<std::string>(),
+               schema["items"].IsDefined() ? schema["items"] : p.second);
+    }
+    switch (to_type(schema)) {
+      case type::kObject: {
+        auto const required = utl::to_vec(
+            schema["required"],
+            [](YAML::Node const& r) { return r.as<std::string>(); });
+        auto& s = structs_.emplace_back(name, member_children{});
+        auto members = utl::to_vec(schema["properties"], [&](auto const& p) {
+          auto const key = p.first.template as<std::string>();
+          auto const is_req =
+              std::ranges::contains(required, key) || is_required(p.second);
+          s.second.emplace_back(key, child_struct(root_, p.second));
+          auto m = member(key, is_req, p.second);
+          m["required"] = is_req && !p.second["default"].IsDefined();
+          return m;
+        });
+        entities_.push_back({{"struct", true},
+                             {"name", name},
+                             {"read", read_.contains(name)},
+                             {"members", list_of(members)}});
+        types_.push_back(name);
+        break;
+      }
+      case type::kArray: {
+        add_enum(name, schema["items"]);
+        auto const t = get_type(root_, name, schema);
+        auto const is_new = array_types_.insert(t).second;
+        entities_.push_back({{"array", true},
+                             {"name", name},
+                             {"type", t},
+                             {"first_alias", is_new},
+                             {"read", read_.contains(name)}});
+        if (is_new) {
+          types_.push_back(name);
+        }
+        break;
+      }
+      default:
+        entities_.push_back({{"alias", true},
+                             {"name", name},
+                             {"type", get_type(root_, name, schema)}});
+    }
+  }
+
+  void add_params(YAML::Node const& op) {
+    auto const members =
+        utl::to_vec(op["parameters"], [&](YAML::Node const& p) {
+          auto const key = p["name"].as<std::string>();
+          auto const schema = p["schema"];
+          add_enum(key, schema["items"].IsDefined() ? schema["items"] : schema);
+          auto const optional =
+              !is_required(p) && !schema["default"].IsDefined();
+          auto const deref = optional ? "*" : "";
+          auto const is_bool = schema["type"].IsDefined() &&
+                               schema["type"].as<std::string>() == "boolean";
+          auto m = member(key, is_required(p), schema);
+          auto const& value = m["value"].string_value();
+          m["init"] = value.empty() ? "{}" : value;
+          m["optional"] = optional;
+          m["arg"] = is_bool ? fmt::format("{}{}_", deref, key)
+                             : fmt::format("fmt::streamed({}{}_)", deref, key);
+          return m;
+        });
+    entities_.push_back(
+        {{"params", true},
+         {"name", op["operationId"].as<std::string>() + "_params"},
+         {"has_members", !members.empty()},
+         {"members", list_of(members)}});
+  }
+
+  using member_children = std::vector<std::pair<std::string, std::string>>;
+
+  YAML::Node const& root_;
+  std::set<std::string> read_{};
+  std::vector<mu::object> entities_{};
+  std::vector<std::string> types_{};
+  std::set<std::string> array_types_{};
+  std::vector<std::pair<std::string, member_children>> structs_{};
+};
 
 void write_types(YAML::Node const& root,
                  std::string_view path_to_header,
+                 std::string_view ns,
                  std::ostream& header,
                  std::ostream& source,
-                 std::optional<std::string_view> ns) {
-  write_prelude(path_to_header, header, source, ns);
-
-  auto const components = root["components"];
-  if (components.IsDefined()) {
-    for (auto const& c : components["schemas"]) {
-      gen_type(c.first.as<std::string_view>(), root, c.second, header, source);
-    }
-  }
-
+                 std::ostream& write,
+                 std::ostream& read,
+                 std::vector<std::string> const& read_types) {
+  auto g = generator{.root_ = root};
   for (auto const& path : root["paths"]) {
     for (auto const& method : path.second) {
-      write_params(root, method.second, header, source);
+      if (auto const body = method.second["requestBody"]; body.IsDefined()) {
+        auto const ref = body["content"]["application/json"]["schema"]["$ref"];
+        utl::verify(ref.IsDefined(), "requestBody schema has to be a $ref");
+        g.read_.emplace(ref_name(ref));
+      }
+    }
+  }
+  g.read_.insert(begin(read_types), end(read_types));
 
-      for (auto const& response : method.second["responses"]) {
-        gen_type(method.second["operationId"].as<std::string>() + "_response",
-                 root, response.second["content"]["application/json"]["schema"],
-                 header, source);
+  for (auto const& c : root["components"]["schemas"]) {
+    g.add_type(c.first.as<std::string>(), c.second);
+  }
+  for (auto const& path : root["paths"]) {
+    for (auto const& method : path.second) {
+      g.add_params(method.second);
+      for (auto const& r : method.second["responses"]) {
+        g.add_type(method.second["operationId"].as<std::string>() + "_response",
+                   r.second["content"]["application/json"]["schema"]);
+      }
+    }
+  }
+  for (auto const& t : g.read_) {
+    utl::verify(std::ranges::contains(g.types_, t), "unknown read type {}", t);
+  }
+
+  auto keys = utl::to_vec(g.structs_ | std::views::values | std::views::join |
+                          std::views::keys);
+  utl::erase_duplicates(keys);
+  auto const key_id = [&](std::string const& key) {
+    return std::ranges::lower_bound(keys, key) - begin(keys);
+  };
+  auto const struct_id = [&](std::string const& name) -> long {
+    auto const it = utl::find_if(
+        g.structs_, [&](auto const& s) { return s.first == name; });
+    return it == end(g.structs_) ? -1 : it - begin(g.structs_);
+  };
+
+  auto subtree_keys = std::vector<std::set<long>>(g.structs_.size());
+  for (auto changed = true; changed;) {
+    changed = false;
+    for (auto i = 0U; i != g.structs_.size(); ++i) {
+      for (auto const& [key, child] : g.structs_[i].second) {
+        changed |= subtree_keys[i].insert(key_id(key)).second;
+        if (auto const c = struct_id(child); c >= 0) {
+          for (auto const k : subtree_keys[static_cast<std::size_t>(c)]) {
+            changed |= subtree_keys[i].insert(k).second;
+          }
+        }
       }
     }
   }
 
-  write_postlude(header, source, ns);
+  auto types = mu::list{};
+  auto subtree = mu::list{};
+  for (auto i = 0U; i != g.structs_.size(); ++i) {
+    types.emplace_back(mu::object{{"name", g.structs_[i].first},
+                                  {"index", std::to_string(i)}});
+    if (!subtree_keys[i].empty()) {
+      subtree.emplace_back(mu::object{
+          {"index", std::to_string(i)},
+          {"keys", fmt::format("{}", fmt::join(subtree_keys[i], ", "))}});
+    }
+  }
+
+  auto const names = [](auto const& v) {
+    return list_of(
+        utl::to_vec(v, [](auto const& x) { return mu::object{{"name", x}}; }));
+  };
+
+  auto const data = mu::data{mu::object{
+      {"ns", std::string{ns}},
+      {"header", std::string{path_to_header}},
+      {"n_keys", std::to_string(keys.size())},
+      {"n_structs", std::to_string(g.structs_.size())},
+      {"entities", mu::list{begin(g.entities_), end(g.entities_)}},
+      {"types", types},
+      {"field_names", names(keys)},
+      {"subtree_keys", subtree},
+      {"to_json", names(g.types_)},
+      {"from_json", names(g.read_)},
+      {"glaze", mu::partial{[] { return read_template("glaze"); }}}}};
+
+  for (auto const& [name, out] :
+       {std::pair{"header", &header}, std::pair{"source", &source},
+        std::pair{"write", &write}, std::pair{"read", &read}}) {
+    auto m = mu::mustache{read_template(name)};
+    utl::verify(m.is_valid(), "invalid template: {}", m.error_message());
+    m.set_custom_escape([](std::string const& s) { return s; });
+    *out << m.render(data);
+  }
 }
 
 }  // namespace openapi

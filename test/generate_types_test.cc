@@ -10,7 +10,6 @@
 #include "boost/url/url_view.hpp"
 
 #include "openapi/gen_types.h"
-#include "openapi/json.h"
 #include "openapi/parse.h"
 
 using namespace openapi;

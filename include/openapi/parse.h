@@ -1,9 +1,10 @@
 #pragma once
 
-#include "boost/json.hpp"
 #include "boost/url/params_view.hpp"
 
+#include <optional>
 #include <sstream>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -40,9 +41,16 @@ template <typename T>
 concept Enum = std::is_scoped_enum_v<T>;
 
 template <Enum T>
+T parse_enum(std::string_view const s) {
+  auto v = T{};
+  parse_enum(s, v);
+  return v;
+}
+
+template <Enum T>
 void parse(std::string_view s, T& v) {
   try {
-    v = boost::json::value_to<T>(boost::json::value{s});
+    parse_enum(s, v);
   } catch (std::exception const& e) {
     throw bad_request_exception{e.what()};
   }
@@ -86,6 +94,18 @@ T parse_param(boost::urls::params_view const& params,
     }
   }
   return default_value.has_value() ? T{*default_value} : T{};
+}
+
+template <typename Make>
+auto parse_field_filter(boost::urls::params_view const& params, Make&& make)
+    -> std::optional<decltype(make(std::string_view{}, std::string_view{}))> {
+  auto const with = params.find("withFields");
+  auto const without = params.find("withoutFields");
+  if (with == params.end() && without == params.end()) {
+    return std::nullopt;
+  }
+  return make(with == params.end() ? std::string{} : (*with).value,
+              without == params.end() ? std::string{} : (*without).value);
 }
 
 }  // namespace openapi
