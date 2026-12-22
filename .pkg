@@ -21,7 +21,7 @@
 [glaze]
   url=git@github.com:motis-project/glaze.git
   branch=main
-  commit=76e1c728ebc679a006aecd2a2a9dcf304fe40bb7
+  commit=41851da281fd5edd4d81e83f34d1f09ab12c65e1
 [Mustache]
   url=git@github.com:kainjow/Mustache.git
   branch=master
