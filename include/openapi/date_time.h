@@ -1,10 +1,10 @@
 #pragma once
 
 #include <chrono>
-#include <cstddef>
 #include <iosfwd>
-#include <string>
 #include <string_view>
+
+#include "fmt/base.h"
 
 namespace openapi {
 
@@ -40,7 +40,11 @@ date_time_t now();
 
 void parse(std::string_view, date_time_t&);
 
-std::size_t format_date_time(date_time_t, char* out, std::size_t size);
-std::string format_date_time(date_time_t);
-
 }  // namespace openapi
+
+template <>
+struct fmt::formatter<openapi::date_time_t> {
+  constexpr auto parse(fmt::format_parse_context& ctx) { return ctx.begin(); }
+  fmt::format_context::iterator format(openapi::date_time_t,
+                                       fmt::format_context&) const;
+};

@@ -1,7 +1,6 @@
 #include "openapi/date_time.h"
 
 #include <cstdlib>
-#include <algorithm>
 #include <ostream>
 
 #include "fmt/chrono.h"
@@ -67,24 +66,16 @@ void parse(std::string_view s, date_time_t& v) {
       fmt::format("failed to parse timestamp \"{}\"", s)};
 }
 
-std::size_t format_date_time(date_time_t const v,
-                             char* out,
-                             std::size_t const size) {
+}  // namespace openapi
+
+fmt::format_context::iterator fmt::formatter<openapi::date_time_t>::format(
+    openapi::date_time_t const v, fmt::format_context& ctx) const {
   auto const offset_total_minutes = v.offset_.count();
   auto const offset_hours = offset_total_minutes / 60;
   auto const offset_minutes = std::abs(offset_total_minutes % 60);
-  auto const n =
-      v.offset_.count() == 0
-          ? fmt::format_to_n(out, size, "{:%FT%T}Z", v.time_).size
-          : fmt::format_to_n(out, size, "{:%FT%T}{:+03d}:{:02d}",
-                             v.time_ + v.offset_, offset_hours, offset_minutes)
-                .size;
-  return std::min(n, size);
+  return v.offset_.count() == 0
+             ? fmt::format_to(ctx.out(), "{:%FT%T}Z", v.time_)
+             : fmt::format_to(ctx.out(), "{:%FT%T}{:+03d}:{:02d}",
+                              v.time_ + v.offset_, offset_hours,
+                              offset_minutes);
 }
-
-std::string format_date_time(date_time_t const v) {
-  char buf[64];
-  return std::string{buf, format_date_time(v, buf, sizeof(buf))};
-}
-
-}  // namespace openapi

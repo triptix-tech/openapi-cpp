@@ -26,7 +26,8 @@ struct glz::to<glz::JSON, openapi::date_time_t> {
                  auto& ix) {
     char buf[66];
     buf[0] = '"';
-    auto const n = openapi::format_date_time(value, buf + 1, 64U);
+    auto const n = std::min(fmt::format_to_n(buf + 1, 64U, "{}", value).size,
+                            std::size_t{64U});
     buf[n + 1] = '"';
     glz::dump(std::string_view{buf, n + 2U}, b, ix);
   }
